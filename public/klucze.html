@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Przenoszenie kluczy Google</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { max-width: 40rem; margin: 0 auto; padding: 1rem; font: 1.125rem/1.5 system-ui, sans-serif; color: #263646; background: #fff; }
+      h1 { font-size: 1.5rem; line-height: 1.25; }
+      h2 { margin-top: 0; font-size: 1.25rem; }
+      section { margin: 1rem 0; padding: 1rem; border: 1px solid #c9d3e0; border-radius: 0.5rem; }
+      label { display: block; margin: 0.75rem 0; }
+      input { display: block; width: 100%; padding: 0.75rem; font: inherit; border: 1px solid #667b90; border-radius: 0.5rem; }
+      button, a.button { display: block; width: 100%; margin: 0.75rem 0; padding: 0.9rem; font: inherit; font-weight: 600; text-align: center; text-decoration: none; color: #fff; background: #2a5d9f; border: 0; border-radius: 0.5rem; }
+      button:disabled { opacity: 0.5; }
+      .code { padding: 0.75rem; font: 700 1.5rem/1.4 ui-monospace, monospace; text-align: center; background: #e5ebf3; border-radius: 0.5rem; user-select: all; overflow-wrap: anywhere; }
+      .status { min-height: 1.5em; font-weight: 600; }
+      .error { color: #a3271a; }
+    </style>
+  </head>
+  <body>
+    <h1>Przenoszenie kluczy Google</h1>
+    <button type="button" data-show="phone">Jestem na telefonie: zaszyfruj klucze</button>
+    <button type="button" data-show="fridge">Jestem na lodówce: wczytaj klucze</button>
+
+    <section id="phone" hidden>
+      <h2>Telefon</h2>
+      <form id="encrypt" autocomplete="off">
+        <label>Identyfikator klienta <input id="clientId" autocapitalize="off" spellcheck="false" required /></label>
+        <label>Tajny klucz klienta <input id="clientSecret" type="password" autocomplete="off" required /></label>
+        <label>Refresh token <input id="refreshToken" type="password" autocomplete="off" required /></label>
+        <button>Zaszyfruj</button>
+      </form>
+      <p id="phoneStatus" class="status" role="status"></p>
+      <div id="result" hidden>
+        <p>1. Zapisz to hasło. Wpiszesz je na lodówce. Nie wklejaj go na GitHuba:</p>
+        <p id="passphrase" class="code"></p>
+        <p>2. Zapisz zaszyfrowany plik na GitHubie. Na stronie, która się otworzy, kliknij zielony przycisk <b>Commit changes</b> i potwierdź.</p>
+        <a id="publish" class="button" target="_blank" rel="noopener noreferrer">Otwórz GitHuba</a>
+      </div>
+    </section>
+
+    <section id="fridge" hidden>
+      <h2>Lodówka</h2>
+      <form id="decrypt" autocomplete="off">
+        <label>Hasło z telefonu (16 liter, myślniki możesz pominąć) <input id="typed" autocapitalize="off" autocorrect="off" spellcheck="false" required /></label>
+        <button>Wczytaj klucze</button>
+      </form>
+      <p id="fridgeStatus" class="status" role="status"></p>
+      <a id="open" class="button" href="./" hidden>Otwórz kalendarz</a>
+    </section>
+
+    <script>
+      // Moves the Google credentials from a phone to the kiosk. They are encrypted in the phone's browser; only the
+      // ciphertext is stored in the public repository, and the passphrase is typed on the kiosk by hand.
+      'use strict'
+      const REPOSITORY = 'AdamKaczoch/family-home-center-ksawiec'
+      const FILE = 'klucze.txt'
+      const SETTINGS_KEY = 'fhc.settings.v1'
+      const FIELDS = ['clientId', 'clientSecret', 'refreshToken']
+      const PREFERRED_CALENDAR = 'ksawiec'
+      // Lowercase without i, l and o, which look like other characters. 16 letters are about 72 random bits.
+      const ALPHABET = 'abcdefghjkmnpqrstuvwxyz'
+      const PASSPHRASE_LENGTH = 16
+      const PBKDF2_ITERATIONS = 600000
+      const SALT_BYTES = 16
+      const IV_BYTES = 12
+
+      const byId = (id) => document.getElementById(id)
+      const show = (id, text, isError = false) => {
+        byId(id).textContent = text
+        byId(id).classList.toggle('error', isError)
+      }
+      const toBase64 = (bytes) => btoa(String.fromCharCode(...bytes))
+      const fromBase64 = (text) => Uint8Array.from(atob(text.trim()), (char) => char.charCodeAt(0))
+      const normalize = (text) => text.toLowerCase().replace(/[^a-z]/g, '')
+
+      function randomPassphrase() {
+        const limit = 256 - (256 % ALPHABET.length)
+        let letters = ''
+        while (letters.length < PASSPHRASE_LENGTH) {
+          const [byte] = crypto.getRandomValues(new Uint8Array(1))
+          if (byte < limit) letters += ALPHABET[byte % ALPHABET.length]
+        }
+        return letters.match(/.{4}/g).join('-')
+      }
+
+      async function deriveKey(passphrase, salt, usage) {
+        const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(normalize(passphrase)), 'PBKDF2', false, ['deriveKey'])
+        return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PBKDF2_ITERATIONS }, material, { name: 'AES-GCM', length: 256 }, false, [usage])
+      }
+
+      async function encrypt(credentials, passphrase) {
+        const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES))
+        const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
+        const key = await deriveKey(passphrase, salt, 'encrypt')
+        const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(credentials))))
+        return toBase64(new Uint8Array([...salt, ...iv, ...data]))
+      }
+
+      async function decrypt(text, passphrase) {
+        const bytes = fromBase64(text)
+        const key = await deriveKey(passphrase, bytes.slice(0, SALT_BYTES), 'decrypt')
+        const iv = bytes.slice(SALT_BYTES, SALT_BYTES + IV_BYTES)
+        const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, bytes.slice(SALT_BYTES + IV_BYTES))
+        return JSON.parse(new TextDecoder().decode(data))
+      }
+
+      async function download() {
+        const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/contents/${FILE}?ref=main`, {
+          headers: { Accept: 'application/vnd.github.raw+json' },
+          cache: 'no-store',
+        })
+        if (response.status === 404) throw new Error('Na GitHubie nie ma jeszcze pliku z kluczami. Najpierw zrób część na telefonie.')
+        if (!response.ok) throw new Error(`GitHub odpowiedział błędem ${response.status}. Spróbuj za kilka minut.`)
+        return response.text()
+      }
+
+      async function listCalendars(credentials) {
+        const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          body: new URLSearchParams({
+            client_id: credentials.clientId,
+            client_secret: credentials.clientSecret,
+            refresh_token: credentials.refreshToken,
+            grant_type: 'refresh_token',
+          }),
+        })
+        if (!tokenResponse.ok) throw new Error('Google odrzucił klucze. Zaszyfruj je na telefonie jeszcze raz.')
+        const { access_token: accessToken } = await tokenResponse.json()
+        const response = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader&maxResults=250', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+        if (!response.ok) throw new Error(`Kalendarz Google odpowiedział błędem ${response.status}.`)
+        const { items = [] } = await response.json()
+        return items.map((item) => ({
+          id: item.id,
+          name: item.summaryOverride ?? item.summary ?? item.id,
+          canWrite: item.accessRole === 'owner' || item.accessRole === 'writer',
+        }))
+      }
+
+      /** Keeps people, weather, PIN and everything else already set on this device. */
+      function saveSettings(credentials, known) {
+        const stored = localStorage.getItem(SETTINGS_KEY)
+        const settings = stored === null ? { familyMembers: [], weather: { location: null }, pin: null } : JSON.parse(stored)
+        const preferred = known.find((calendar) => calendar.canWrite && calendar.name.trim().toLowerCase() === PREFERRED_CALENDAR)
+        const ids = known.map((calendar) => calendar.id)
+        const kept = (settings.calendars?.readIds ?? []).filter((id) => ids.includes(id))
+        const keptWrite = ids.includes(settings.calendars?.writeId) ? settings.calendars.writeId : null
+        settings.google = credentials
+        settings.calendars = {
+          readIds: preferred ? [...new Set([...kept, preferred.id])] : kept,
+          writeId: preferred?.id ?? keptWrite,
+          known,
+        }
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+        return preferred !== undefined
+      }
+
+      for (const button of document.querySelectorAll('[data-show]')) {
+        button.addEventListener('click', () => {
+          byId('phone').hidden = button.dataset.show !== 'phone'
+          byId('fridge').hidden = button.dataset.show !== 'fridge'
+        })
+      }
+
+      byId('encrypt').addEventListener('submit', async (event) => {
+        event.preventDefault()
+        byId('result').hidden = true
+        const credentials = Object.fromEntries(FIELDS.map((field) => [field, byId(field).value.replace(/\s/g, '')]))
+        if (!credentials.clientId.endsWith('.apps.googleusercontent.com')) return show('phoneStatus', 'Identyfikator klienta powinien kończyć się na .apps.googleusercontent.com', true)
+        if (credentials.clientSecret.includes('googleusercontent')) return show('phoneStatus', 'W polu tajnego klucza jest identyfikator.', true)
+        if (!credentials.refreshToken.startsWith('1//')) return show('phoneStatus', 'Refresh token powinien zaczynać się od 1//', true)
+        try {
+          show('phoneStatus', 'Sprawdzam klucze w Google…')
+          await listCalendars(credentials)
+          const passphrase = randomPassphrase()
+          const text = await encrypt(credentials, passphrase)
+          byId('passphrase').textContent = passphrase
+          byId('publish').href = `https://github.com/${REPOSITORY}/new/main?filename=${FILE}&value=${encodeURIComponent(text)}`
+          byId('encrypt').reset()
+          byId('result').hidden = false
+          show('phoneStatus', 'Klucze działają i są zaszyfrowane.')
+        } catch (error) {
+          show('phoneStatus', error.message, true)
+        }
+      })
+
+      byId('decrypt').addEventListener('submit', async (event) => {
+        event.preventDefault()
+        try {
+          show('fridgeStatus', 'Wczytuję…')
+          const text = await download()
+          const credentials = await decrypt(text, byId('typed').value).catch(() => {
+            throw new Error('Hasło się nie zgadza. Sprawdź litery i spróbuj ponownie.')
+          })
+          const foundPreferred = saveSettings(credentials, await listCalendars(credentials))
+          byId('decrypt').hidden = true
+          byId('open').hidden = false
+          show('fridgeStatus', foundPreferred ? 'Gotowe. Kalendarz Ksawiec jest podłączony.' : 'Klucze zapisane, ale nie ma kalendarza Ksawiec. Wybierz kalendarz w ustawieniach.')
+        } catch (error) {
+          show('fridgeStatus', error.message, true)
+        }
+      })
+    </script>
+  </body>
+</html>

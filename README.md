@@ -113,6 +113,10 @@ Menu names come from Google's documentation and pages checked on 2026-10-18; the
 9. **Enter it in the app** (on the tablet, or in any browser at the same address): Ustawienia (PIN), section **Google Calendar**, paste *Identyfikator klienta*, *Sekret klienta* and *Token odświeżania*, click **Sprawdź połączenie**. When it says "Połączono. Liczba kalendarzy: N." the calendars are listed: tick **Pokaż** for the ones to display and pick **Zapisuj tutaj** for the one that receives new events (only calendars you can edit can be picked). Click **Zapisz**.
 10. **Check it**: today's Google events appear in the column for their kind, in the colour of the people whose tag they carry (or in "Inne"); add an event from the app and look for it in Google Calendar.
 
+### Moving the credentials to the kiosk without typing them
+
+`public/klucze.html` (published as `klucze.html` next to the app) saves typing about 200 characters on the kiosk. On a phone it checks the three values with Google and encrypts them in the browser (AES-GCM, key derived with PBKDF2 from a random 16-letter passphrase); the owner commits only the ciphertext as `klucze.txt`. On the kiosk the same page downloads that file, asks for the passphrase, writes the credentials to the app's settings and selects the "Ksawiec" calendar. Never commit the passphrase or the plain values, and delete `klucze.txt` afterwards.
+
 ### How it behaves
 
 - **Reading**: the visible range of days is read from every ticked calendar, expanded into single occurrences (`singleEvents=true`), and reloaded every 5 minutes, when the browser comes back online and when the ↻ button is pressed. A failure keeps the events on screen and shows "Nie udało się pobrać wydarzeń."
